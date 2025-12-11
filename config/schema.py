@@ -31,16 +31,13 @@ class ParameterSchema(BaseModel):
 
     @validator("validation_rule")
     def validate_rule_format(cls, v):
-        """Ensure validation rule follows expected formats"""
-        if v is None:
-            return v
+        """Normalize validation rule format (lenient validation)"""
+        if v is None or v == "":
+            return None
 
-        valid_prefixes = ["regex:", "range:", "not_null", "unique", "enum:"]
-        if not any(v.startswith(prefix) for prefix in valid_prefixes):
-            raise ValueError(
-                f"Validation rule must start with one of: {', '.join(valid_prefixes)}"
-            )
-        return v
+        # Accept any non-empty string as validation rule
+        # GenAI might return various formats, which is acceptable
+        return v.strip()
 
 
 class EventSchema(BaseModel):
@@ -64,24 +61,25 @@ class EventSchema(BaseModel):
         default=None,
         description="Where in the app/site this event is triggered"
     )
-    frequency: Optional[Literal["once", "multiple", "session"]] = Field(
+    frequency: Optional[str] = Field(
         default="multiple",
-        description="Expected frequency of the event"
+        description="Expected frequency of the event (e.g., once, multiple, session, or custom description)"
     )
 
     @validator("event_name")
     def validate_event_name(cls, v):
-        """Ensure event name follows GA4 conventions"""
+        """Normalize event name to follow GA4 conventions"""
         if not v:
             raise ValueError("Event name cannot be empty")
-        if len(v) > 40:
-            raise ValueError("Event name must be 40 characters or less")
-        # GA4 event names should be lowercase with underscores
-        if not v.islower() or " " in v:
-            raise ValueError(
-                "Event name should be lowercase with underscores (e.g., 'page_view')"
-            )
-        return v
+
+        # Auto-normalize: lowercase and replace spaces with underscores
+        normalized = v.lower().strip().replace(" ", "_").replace("-", "_")
+
+        # Truncate if too long
+        if len(normalized) > 40:
+            normalized = normalized[:40]
+
+        return normalized
 
 
 class UniversalTaggingPlan(BaseModel):

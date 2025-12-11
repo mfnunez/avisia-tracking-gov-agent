@@ -2,7 +2,7 @@
 import streamlit as st
 from pathlib import Path
 
-from src.auth.oauth_handler import is_authenticated, get_current_user
+from src.auth.adc_handler import is_authenticated, get_current_user
 from src.storage.gcs_handler import GCSHandler
 from src.utils.logger import setup_logger
 from config.settings import settings
@@ -80,10 +80,40 @@ def show_upload_page():
 
                 for sheet_name, df in sheets.items():
                     st.write(f"**Sheet: {sheet_name}** ({len(df)} rows, {len(df.columns)} columns)")
-                    st.dataframe(df.head(10), use_container_width=True)
+                    # Convert all columns to string for preview to avoid Arrow type errors
+                    df_preview = df.head(10).astype(str)
+                    st.dataframe(df_preview, width='stretch')
 
             except Exception as e:
                 st.error(f"Failed to preview file: {e}")
+
+        # Cost Estimation
+        st.markdown("---")
+        st.markdown("## 💰 Cost Estimation")
+        
+        from src.ai.normalizer import TaggingPlanNormalizer
+        normalizer = TaggingPlanNormalizer()
+        
+        with st.spinner("Calculating estimated cost..."):
+            uploaded_file.seek(0)
+            estimates = normalizer.estimate_cost(uploaded_file.getvalue())
+            
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("Est. Input Tokens", f"{estimates['estimated_input_tokens']:,}")
+            with col2:
+                st.metric("Est. Output Tokens", f"{estimates['estimated_output_tokens']:,}")
+            with col3:
+                st.metric(
+                    "Est. Total Cost", 
+                    f"${estimates['estimated_total_cost']:.4f}",
+                    help="Based on Gemini 1.5 Flash pricing"
+                )
+                
+            if estimates.get("error"):
+                st.warning(f"⚠️ Could not estimate cost: {estimates['error']}")
+            else:
+                st.caption("ℹ️ These are rough estimates based on character count. Actual usage may vary.")
 
         # Upload button
         st.markdown("---")
@@ -110,9 +140,8 @@ def show_upload_page():
 
                     # Trigger normalization
                     st.info("🤖 Starting AI normalization...")
-                    from src.ai.normalizer import TaggingPlanNormalizer
-
-                    normalizer = TaggingPlanNormalizer()
+                    
+                    # Normalizer already initialized above
 
                     with st.spinner("🧠 AI is analyzing your tagging plan... This may take 30-60 seconds."):
                         try:

@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 from io import StringIO
 
-from src.auth.oauth_handler import is_authenticated, get_current_user
+from src.auth.adc_handler import is_authenticated, get_current_user
 from src.utils.logger import setup_logger
 
 logger = setup_logger()

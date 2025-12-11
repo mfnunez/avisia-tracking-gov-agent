@@ -35,7 +35,11 @@ class Settings(BaseSettings):
     genai_model: str = os.getenv("GENAI_MODEL", "gemini-2.5-flash")
     genai_location: str = os.getenv("GENAI_LOCATION", "europe-west1")
     genai_temperature: float = 0.2  # Low temperature for consistent output
-    genai_max_tokens: int = 8192
+    genai_max_tokens: int = 16384  # Increased for larger tagging plans (~$0.005 per call)
+    
+    # Pricing (Gemini 1.5 Flash) - per 1M tokens
+    genai_input_price_per_1m: float = 0.075
+    genai_output_price_per_1m: float = 0.30
 
     # GCS Paths
     gcs_tagging_plan_prefix: str = "tagging-plan/"

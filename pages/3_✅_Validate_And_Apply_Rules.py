@@ -3,7 +3,7 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime
 
-from src.auth.oauth_handler import is_authenticated, get_current_user
+from src.auth.adc_handler import is_authenticated, get_current_user
 from src.governance.dataplex_rules import DataplexRuleGenerator
 from src.governance.bigquery_validator import BigQueryValidator
 from src.utils.logger import setup_logger

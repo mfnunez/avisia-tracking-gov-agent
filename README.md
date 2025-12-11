@@ -134,14 +134,34 @@ pip install -r requirements.txt
 4. Authorized redirect URIs: `http://localhost:8501`
 5. Download the JSON configuration
 
-#### 2. Store OAuth Credentials in Secret Manager
+#### 2. Store OAuth Credentials
+
+**Option A: Local Development (Simpler)**
+
+```bash
+# Just place the downloaded file in project root as client_secret.json
+mv ~/Downloads/client_secret_*.json ./client_secret.json
+
+# The app will automatically use it!
+# No Secret Manager needed for local development
+```
+
+**Option B: Production/Team (Secret Manager)**
 
 ```bash
 # Store OAuth client configuration in Secret Manager
 gcloud secrets create oauth-client-credentials \
   --data-file=path/to/client_secret.json \
   --project=avisia-analytics
+
+# Required for Cloud Run deployment or team collaboration
 ```
+
+**💡 Recommendation**:
+- Use **Option A** for local development
+- Use **Option B** when deploying to production or sharing with team
+
+See [LOCAL_DEVELOPMENT.md](LOCAL_DEVELOPMENT.md) for detailed local setup guide.
 
 #### 3. Create GCS Bucket
 

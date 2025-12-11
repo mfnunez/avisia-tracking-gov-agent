@@ -5,7 +5,7 @@ import pandas as pd
 from typing import Optional
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-import google.generativeai as genai
+from google import genai
 from loguru import logger
 
 from config.settings import settings
@@ -50,6 +50,26 @@ class TaggingPlanNormalizer:
             logger.info(f"Parsed Excel with {len(combined_df)} rows from {len(sheets)} sheets")
 
             return combined_df
+
+        except Exception as e:
+            logger.error(f"Failed to parse Excel file: {e}")
+            raise
+
+    def parse_excel_sheets(self, excel_content: bytes) -> dict:
+        """
+        Parse Excel file and return sheets separately for chunked processing
+
+        Args:
+            excel_content: Excel file content as bytes
+
+        Returns:
+            Dictionary of sheet_name -> DataFrame
+        """
+        try:
+            excel_file = io.BytesIO(excel_content)
+            sheets = pd.read_excel(excel_file, sheet_name=None)
+            logger.info(f"Parsed Excel with {len(sheets)} sheets")
+            return sheets
 
         except Exception as e:
             logger.error(f"Failed to parse Excel file: {e}")
@@ -112,13 +132,114 @@ Ensure all event names and parameter names are properly formatted for GA4 (lower
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=2, max=10)
     )
+    def _process_chunk(self, chunk_data: str, chunk_id: str) -> dict:
+        """
+        Process a single chunk of data with GenAI
+
+        Args:
+            chunk_data: String representation of chunk data
+            chunk_id: Identifier for this chunk (for logging)
+
+        Returns:
+            Raw JSON response as dict
+        """
+        import json
+
+        prompt = self.create_normalization_prompt(chunk_data)
+
+        logger.info(f"Processing {chunk_id} (data size: {len(chunk_data)} chars)")
+
+        response = self.client.models.generate_content(
+            model=self.model,
+            contents=prompt,
+            config={
+                "temperature": settings.genai_temperature,
+                "max_output_tokens": settings.genai_max_tokens,
+                "response_mime_type": "application/json",
+                "response_schema": {
+                    "type": "object",
+                    "properties": {
+                        "project_name": {"type": "string"},
+                        "version": {"type": "string"},
+                        "events": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "event_name": {"type": "string"},
+                                    "event_category": {"type": "string"},
+                                    "description": {"type": "string"},
+                                    "trigger_location": {"type": "string"},
+                                    "frequency": {"type": "string"},
+                                    "parameters": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "parameter_name": {"type": "string"},
+                                                "parameter_type": {"type": "string"},
+                                                "is_required": {"type": "boolean"},
+                                                "validation_rule": {"type": "string"},
+                                                "description": {"type": "string"},
+                                                "example_value": {"type": "string"}
+                                            },
+                                            "required": ["parameter_name", "parameter_type"]
+                                        }
+                                    }
+                                },
+                                "required": ["event_name", "event_category", "parameters"]
+                            }
+                        },
+                        "metadata": {"type": "object"}
+                    },
+                    "required": ["project_name", "events"]
+                }
+            }
+        )
+
+        try:
+            response_data = json.loads(response.text)
+            logger.info(f"Successfully processed {chunk_id}: {len(response_data.get('events', []))} events")
+            return response_data
+        except json.JSONDecodeError as e:
+            logger.error(f"Invalid JSON response from GenAI for {chunk_id}: {e}")
+            logger.error(f"Response text (first 1000 chars): {response.text[:1000]}")
+            raise ValueError(
+                f"GenAI returned invalid JSON for {chunk_id}. Error: {e}"
+            )
+
+    def _prepare_dataframe(self, df: pd.DataFrame, max_cell_length: int = 200) -> pd.DataFrame:
+        """
+        Clean and prepare DataFrame for GenAI processing
+
+        Args:
+            df: Input DataFrame
+            max_cell_length: Maximum characters per cell (truncate longer values)
+
+        Returns:
+            Cleaned DataFrame
+        """
+        # Drop completely empty columns and rows
+        df_clean = df.dropna(axis=1, how='all').dropna(axis=0, how='all')
+        # Replace NaN with empty string
+        df_clean = df_clean.fillna("")
+
+        # Truncate cell values to prevent massive text
+        for col in df_clean.columns:
+            if df_clean[col].dtype == 'object':  # String columns
+                df_clean[col] = df_clean[col].astype(str).apply(
+                    lambda x: x[:max_cell_length] + '...' if len(x) > max_cell_length else x
+                )
+
+        return df_clean
+
     def generate_normalized_tagging_plan(
         self,
         excel_content: bytes,
         original_filename: str
     ) -> UniversalTaggingPlan:
         """
-        Generate normalized tagging plan using Gemini with structured output
+        Generate normalized tagging plan using Gemini with chunked processing
 
         Args:
             excel_content: Excel file content as bytes
@@ -128,77 +249,110 @@ Ensure all event names and parameter names are properly formatted for GA4 (lower
             UniversalTaggingPlan object
         """
         try:
-            # Parse Excel to get data
-            df = self.parse_excel_to_dataframe(excel_content)
+            # Parse Excel sheets separately
+            sheets = self.parse_excel_sheets(excel_content)
 
-            # Convert DataFrame to string representation for prompt
-            excel_data_str = df.to_string(max_rows=100, max_cols=20)
+            # Determine chunking strategy based on data size
+            total_rows = sum(len(df) for df in sheets.values())
+            logger.info(f"Total rows across all sheets: {total_rows}")
 
-            # Create prompt
-            prompt = self.create_normalization_prompt(excel_data_str)
+            all_events = []
+            project_name = "GA4 Tracking Plan"
+            version = "1.0"
 
-            # Configure generation with schema
-            response = self.client.models.generate_content(
-                model=self.model,
-                contents=prompt,
-                config={
-                    "temperature": settings.genai_temperature,
-                    "max_output_tokens": settings.genai_max_tokens,
-                    "response_mime_type": "application/json",
-                    "response_schema": {
-                        "type": "object",
-                        "properties": {
-                            "project_name": {"type": "string"},
-                            "version": {"type": "string"},
-                            "events": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "event_name": {"type": "string"},
-                                        "event_category": {"type": "string"},
-                                        "description": {"type": "string"},
-                                        "trigger_location": {"type": "string"},
-                                        "frequency": {"type": "string"},
-                                        "parameters": {
-                                            "type": "array",
-                                            "items": {
-                                                "type": "object",
-                                                "properties": {
-                                                    "parameter_name": {"type": "string"},
-                                                    "parameter_type": {"type": "string"},
-                                                    "is_required": {"type": "boolean"},
-                                                    "validation_rule": {"type": "string"},
-                                                    "description": {"type": "string"},
-                                                    "example_value": {"type": "string"}
-                                                },
-                                                "required": ["parameter_name", "parameter_type"]
-                                            }
-                                        }
-                                    },
-                                    "required": ["event_name", "event_category", "parameters"]
-                                }
-                            },
-                            "metadata": {"type": "object"}
-                        },
-                        "required": ["project_name", "events"]
-                    }
+            # Process small files (< 200 rows) in one go
+            if total_rows < 200:
+                logger.info("Small file detected - processing in single batch")
+                df = self.parse_excel_to_dataframe(excel_content)
+                
+                # Clean DataFrame
+                df_clean = self._prepare_dataframe(df)
+                
+                excel_data_str = df_clean.to_string(max_rows=200, max_cols=20, index=False)
+                response_data = self._process_chunk(excel_data_str, "full_file")
+
+                project_name = response_data.get("project_name", project_name)
+                version = response_data.get("version", version)
+                all_events = response_data.get("events", [])
+
+            # Process large files sheet-by-sheet
+            else:
+                logger.info(f"Large file detected ({len(sheets)} sheets) - processing sheet-by-sheet")
+
+                for idx, (sheet_name, df) in enumerate(sheets.items(), 1):
+                    if df.empty:
+                        logger.warning(f"Skipping empty sheet: {sheet_name}")
+                        continue
+
+                    # Clean DataFrame first
+                    df_clean = self._prepare_dataframe(df)
+
+                    # Start with small chunk and adjust if needed
+                    max_rows_per_chunk = 10
+                    max_chunk_size = 15000  # Target max 15KB per chunk
+
+                    # Try to find optimal chunk size
+                    chunk_data = df_clean.head(max_rows_per_chunk).to_string(max_cols=15, index=False)
+
+                    # If still too large, reduce further
+                    if len(chunk_data) > max_chunk_size:
+                        max_rows_per_chunk = 5
+                        chunk_data = df_clean.head(max_rows_per_chunk).to_string(max_cols=10, index=False)
+                        logger.warning(
+                            f"Sheet {sheet_name} has very wide data. "
+                            f"Reduced to {max_rows_per_chunk} rows and 10 cols"
+                        )
+
+                    chunk_id = f"sheet_{idx}/{len(sheets)} ({sheet_name})"
+                    logger.info(
+                        f"Prepared {chunk_id}: {max_rows_per_chunk} rows, "
+                        f"chunk size: {len(chunk_data)} chars"
+                    )
+
+                    try:
+                        response_data = self._process_chunk(chunk_data, chunk_id)
+
+                        # Use project name and version from first successful response
+                        if idx == 1:
+                            project_name = response_data.get("project_name", project_name)
+                            version = response_data.get("version", version)
+
+                        # Collect events from this chunk
+                        chunk_events = response_data.get("events", [])
+                        all_events.extend(chunk_events)
+
+                        logger.info(f"Collected {len(chunk_events)} events from {chunk_id}")
+
+                    except Exception as e:
+                        logger.warning(f"Failed to process {chunk_id}: {e}. Skipping this sheet.")
+                        continue
+
+            # Deduplicate events by event_name (keep first occurrence)
+            seen_events = set()
+            unique_events = []
+            for event in all_events:
+                event_name = event.get("event_name", "")
+                if event_name and event_name not in seen_events:
+                    seen_events.add(event_name)
+                    unique_events.append(event)
+
+            logger.info(f"Total events after deduplication: {len(unique_events)} (from {len(all_events)} raw events)")
+
+            # Build final response
+            final_response = {
+                "project_name": project_name,
+                "version": version,
+                "events": unique_events,
+                "metadata": {
+                    "original_filename": original_filename,
+                    "normalized_by": "gemini-2.5-flash",
+                    "total_sheets_processed": len(sheets),
+                    "chunked_processing": total_rows >= 200
                 }
-            )
-
-            # Parse response to Pydantic model
-            import json
-            response_data = json.loads(response.text)
-
-            # Add metadata
-            if "metadata" not in response_data:
-                response_data["metadata"] = {}
-
-            response_data["metadata"]["original_filename"] = original_filename
-            response_data["metadata"]["normalized_by"] = "gemini-2.5-flash"
+            }
 
             # Validate and create UniversalTaggingPlan
-            tagging_plan = UniversalTaggingPlan(**response_data)
+            tagging_plan = UniversalTaggingPlan(**final_response)
 
             logger.info(
                 f"Successfully normalized tagging plan: "
@@ -235,6 +389,62 @@ Ensure all event names and parameter names are properly formatted for GA4 (lower
         except Exception as e:
             logger.error(f"Failed to export to CSV: {e}")
             raise
+
+    def estimate_cost(self, excel_content: bytes) -> dict:
+        """
+        Estimate token usage and cost for normalization
+
+        Args:
+            excel_content: Excel file content as bytes
+
+        Returns:
+            Dictionary with estimated metrics
+        """
+        try:
+            sheets = self.parse_excel_sheets(excel_content)
+            total_input_chars = 0
+            
+            # Calculate input size based on cleaned data
+            for sheet_name, df in sheets.items():
+                if df.empty:
+                    continue
+                    
+                df_clean = self._prepare_dataframe(df)
+                # Use the same to_string parameters as actual processing
+                chunk_data = df_clean.to_string(max_cols=20, index=False)
+                total_input_chars += len(chunk_data)
+                
+            # Add prompt template overhead (approx 1000 chars)
+            total_input_chars += 1000 * len(sheets)
+
+            # Heuristic: 1 token ~= 4 characters
+            estimated_input_tokens = int(total_input_chars / 4)
+            
+            # Heuristic: Output is roughly proportional to input for this task
+            # (structured JSON output is verbose)
+            estimated_output_tokens = int(estimated_input_tokens * 1.5)
+            
+            # Calculate cost
+            input_cost = (estimated_input_tokens / 1_000_000) * settings.genai_input_price_per_1m
+            output_cost = (estimated_output_tokens / 1_000_000) * settings.genai_output_price_per_1m
+            total_cost = input_cost + output_cost
+
+            return {
+                "estimated_input_tokens": estimated_input_tokens,
+                "estimated_output_tokens": estimated_output_tokens,
+                "estimated_total_cost": round(total_cost, 4),
+                "currency": "USD"
+            }
+
+        except Exception as e:
+            logger.error(f"Failed to estimate cost: {e}")
+            return {
+                "estimated_input_tokens": 0,
+                "estimated_output_tokens": 0,
+                "estimated_total_cost": 0.0,
+                "currency": "USD",
+                "error": str(e)
+            }
 
     def validate_tagging_plan(self, tagging_plan: UniversalTaggingPlan) -> dict:
         """

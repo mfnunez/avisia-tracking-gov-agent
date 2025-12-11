@@ -3,7 +3,12 @@ import streamlit as st
 from pathlib import Path
 
 from src.utils.logger import setup_logger
-from src.auth.oauth_handler import is_authenticated, get_current_user, get_auth_url, logout
+from src.auth.adc_handler import (
+    is_authenticated,
+    get_current_user,
+    get_setup_instructions,
+    show_adc_status_in_sidebar
+)
 from config.settings import settings
 
 # Setup logger
@@ -90,7 +95,7 @@ def show_greeting_page():
 
     steps = [
         ("1", "🏠 Welcome", "You're here! Learn about the process"),
-        ("2", "🔐 Connect", "Authenticate with Google Cloud"),
+        ("2", "🔐 Authenticate", "One-time ADC setup with gcloud"),
         ("3", "📤 Upload", "Upload your GA4 tagging plan spreadsheet"),
         ("4", "📋 Review", "AI normalizes to universal CSV format"),
         ("5", "✅ Validate", "Review and approve the normalized plan"),
@@ -138,6 +143,7 @@ example_value      | Sample data for reference
         - **Dataset**: BigQuery `{settings.bq_dataset_id}`
         - **Region**: {settings.google_cloud_region}
         - **Project**: {settings.google_cloud_project}
+        - **Auth**: Application Default Credentials (ADC)
         """)
 
     # Call to Action
@@ -145,21 +151,19 @@ example_value      | Sample data for reference
     st.markdown("## 🚀 Ready to Get Started?")
 
     if not is_authenticated():
-        st.info("👉 Click below to authenticate with Google Cloud and begin the process!")
+        st.warning("🔐 You need to authenticate with Google Cloud first")
 
-        if st.button("🔐 Connect with Google Cloud", type="primary", use_container_width=True):
-            auth_url, state = get_auth_url()
-            st.session_state["oauth_state"] = state
-            st.markdown(f"[Click here to authenticate]({auth_url})")
-            st.info("After authentication, you'll be redirected back to this app.")
+        st.markdown(get_setup_instructions())
+
+        st.info("💡 After running the command above, **refresh this page** (Ctrl+R or F5)")
+
+        if st.button("🔄 Check Authentication Status", type="primary", use_container_width=True):
+            st.rerun()
+
     else:
         user = get_current_user()
-        st.success(f"✅ You're already authenticated as **{user.get('email')}**")
-        st.info("👉 Use the sidebar to navigate to the next step: **Upload Tagging Plan**")
-
-        if st.button("🚪 Logout", type="secondary"):
-            logout()
-            st.rerun()
+        st.success(f"✅ You're authenticated as **{user.get('email')}**")
+        st.info("👉 Use the sidebar to navigate to: **📤 Upload Tagging Plan**")
 
 
 def show_sidebar():
@@ -167,11 +171,10 @@ def show_sidebar():
     with st.sidebar:
         st.markdown("## 🤖 Navigation")
 
-        if is_authenticated():
-            user = get_current_user()
-            st.success(f"👤 **{user.get('name', 'User')}**")
-            st.caption(user.get('email'))
+        # Show ADC status
+        show_adc_status_in_sidebar()
 
+        if is_authenticated():
             st.markdown("---")
             st.markdown("### 📍 Current Step")
             st.info("**Home / Greeting**")
@@ -179,18 +182,11 @@ def show_sidebar():
             st.markdown("---")
             st.markdown("### 🗺️ Next Steps")
             st.markdown("""
-            1. ✅ Greeting *(You are here)*
+            1. ✅ Authentication *(Done)*
             2. 📤 Upload Tagging Plan
             3. 📋 Review Normalized Plan
             4. ✅ Validate & Apply Rules
             """)
-
-            st.markdown("---")
-            if st.button("🚪 Logout", use_container_width=True):
-                logout()
-                st.rerun()
-        else:
-            st.info("🔐 Please authenticate to continue")
 
         # Footer
         st.markdown("---")
@@ -202,28 +198,6 @@ def main():
     """Main application entry point"""
     # Show sidebar
     show_sidebar()
-
-    # Handle OAuth callback
-    query_params = st.query_params
-    if "code" in query_params and "state" in query_params:
-        code = query_params["code"]
-        state = query_params["state"]
-
-        # Validate state
-        if state == st.session_state.get("oauth_state"):
-            from src.auth.oauth_handler import handle_oauth_callback
-            user_info = handle_oauth_callback(code, state)
-
-            if user_info:
-                st.success(f"✅ Successfully authenticated as {user_info.get('email')}")
-                st.balloons()
-                # Clear query params
-                st.query_params.clear()
-                st.rerun()
-            else:
-                st.error("❌ Authentication failed. Please try again.")
-        else:
-            st.error("❌ Invalid state parameter. Possible CSRF attack.")
 
     # Show main content
     show_greeting_page()

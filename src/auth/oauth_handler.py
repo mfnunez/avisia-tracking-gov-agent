@@ -16,23 +16,40 @@ from config.settings import settings
 class OAuthHandler:
     """Handle OAuth 2.0 authentication flow with GCP"""
 
-    def __init__(self):
-        """Initialize OAuth handler with credentials from Secret Manager"""
+    def __init__(self, use_local_file: bool = False):
+        """
+        Initialize OAuth handler with credentials
+
+        Args:
+            use_local_file: If True, use local client_secret.json instead of Secret Manager
+        """
         self.project_id = settings.google_cloud_project
         self.secret_name = settings.oauth_client_secret_name
         self.redirect_uri = settings.oauth_redirect_uri
         self.scopes = settings.oauth_scopes
+        self.use_local_file = use_local_file
 
-        # Get OAuth credentials from Secret Manager
+        # Get OAuth credentials (Secret Manager or local file)
         self.client_config = self._get_client_config()
 
     def _get_client_config(self) -> dict:
         """
-        Retrieve OAuth client configuration from Secret Manager
+        Retrieve OAuth client configuration from Secret Manager OR local file
+
+        Priority:
+        1. If use_local_file=True, read from client_secret.json
+        2. Try Secret Manager (production)
+        3. Fallback to local file if Secret Manager fails (development)
 
         Returns:
             Client configuration dict
         """
+        # Option 1: Explicit local file usage
+        if self.use_local_file:
+            logger.info("Using local client_secret.json (development mode)")
+            return self._load_local_client_config()
+
+        # Option 2: Try Secret Manager first (production)
         try:
             client = secretmanager.SecretManagerServiceClient()
             name = f"projects/{self.project_id}/secrets/{self.secret_name}/versions/latest"
@@ -46,8 +63,42 @@ class OAuthHandler:
             return config
 
         except Exception as e:
-            logger.error(f"Failed to retrieve OAuth credentials: {e}")
-            raise
+            logger.warning(f"Failed to retrieve from Secret Manager: {e}")
+            logger.info("Falling back to local client_secret.json file")
+
+            # Option 3: Fallback to local file
+            try:
+                return self._load_local_client_config()
+            except Exception as local_error:
+                logger.error(f"Failed to load local credentials: {local_error}")
+                raise Exception(
+                    "Could not load OAuth credentials from Secret Manager or local file. "
+                    "Please ensure either:\n"
+                    "1. Secret Manager has oauth-client-credentials secret, OR\n"
+                    "2. client_secret.json exists in project root"
+                )
+
+    def _load_local_client_config(self) -> dict:
+        """
+        Load OAuth credentials from local client_secret.json file
+
+        Returns:
+            Client configuration dict
+        """
+        # Look for client_secret.json in project root
+        client_secret_path = Path("client_secret.json")
+
+        if not client_secret_path.exists():
+            raise FileNotFoundError(
+                f"client_secret.json not found at: {client_secret_path.absolute()}\n"
+                "Download it from Google Cloud Console and place it in the project root."
+            )
+
+        with open(client_secret_path, 'r') as f:
+            config = json.load(f)
+
+        logger.info(f"Loaded OAuth credentials from: {client_secret_path.absolute()}")
+        return config
 
     def create_flow(self) -> Flow:
         """
@@ -73,7 +124,8 @@ class OAuthHandler:
         flow = self.create_flow()
         auth_url, state = flow.authorization_url(
             access_type="offline",
-            include_granted_scopes="true",
+            # Don't include previously granted scopes to avoid scope mismatch
+            include_granted_scopes="false",
             prompt="consent"
         )
 
@@ -92,7 +144,15 @@ class OAuthHandler:
             User credentials
         """
         try:
-            flow = self.create_flow()
+            # Recreate flow with current redirect URI
+            flow = Flow.from_client_config(
+                client_config=self.client_config,
+                scopes=self.scopes,
+                redirect_uri=self.redirect_uri
+            )
+
+            # Fetch token from authorization server
+            # Use current URL as base (will extract code from query params)
             flow.fetch_token(code=code)
 
             credentials = flow.credentials
@@ -102,6 +162,14 @@ class OAuthHandler:
 
         except Exception as e:
             logger.error(f"Failed to exchange code for token: {e}")
+            # Provide more helpful error message
+            if "Scope has changed" in str(e):
+                logger.warning(
+                    "Scope mismatch detected. This can happen if:\n"
+                    "1. You previously authorized this app with different scopes\n"
+                    "2. Your OAuth client has pre-configured scopes\n"
+                    "Try revoking app access at: https://myaccount.google.com/permissions"
+                )
             raise
 
     def refresh_credentials(self, credentials: Credentials) -> Credentials:
