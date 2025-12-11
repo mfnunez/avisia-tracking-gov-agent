@@ -502,6 +502,468 @@ gsutil iam get gs://avisia-tracking-gov-agent
 
 ---
 
+# Règles de Scan Dataplex pour GA4 BigQuery
+
+Ce document présente les règles de qualité de données Dataplex recommandées pour les tables GA4 BigQuery au format `analytics_271196011.events_*`.
+
+## Table des matières
+
+- [Types de règles disponibles](#types-de-règles-disponibles)
+- [Règles recommandées pour GA4](#règles-recommandées-pour-ga4)
+- [Dimensions de qualité](#dimensions-de-qualité)
+- [Exemples de configuration](#exemples-de-configuration)
+
+---
+
+## Types de règles disponibles
+
+### Règles de niveau ligne (Row-level Rules)
+
+Ces règles évaluent chaque ligne de données individuellement et nécessitent un seuil de passage (threshold).
+
+| Type de règle | Description | Usage |
+|--------------|-------------|-------|
+| **RangeExpectation** | Vérifie si une valeur se situe dans une plage spécifiée | Valeurs numériques (timestamp, revenue) |
+| **NonNullExpectation** | Vérifie qu'une valeur n'est pas nulle | Colonnes obligatoires |
+| **SetExpectation** | Vérifie si une valeur appartient à un ensemble défini | Valeurs énumérées (platform, device) |
+| **RegexExpectation** | Vérifie si une valeur correspond à une expression régulière | Formats spécifiques (dates, IDs) |
+| **UniquenessExpectation** | Vérifie l'unicité des valeurs | Identifiants uniques |
+| **RowConditionExpectation** | Évalue une condition SQL personnalisée par ligne | Logique métier complexe |
+
+### Règles agrégées (Aggregate Rules)
+
+Ces règles s'appliquent à une valeur agrégée sur l'ensemble des données.
+
+| Type de règle | Description | Usage |
+|--------------|-------------|-------|
+| **StatisticRangeExpectation** | Vérifie si une statistique (MIN, MAX, MEAN) se situe dans une plage | Contrôle de tendances |
+| **TableConditionExpectation** | Évalue une expression SQL booléenne pour la table | Conditions globales |
+| **SqlAssertion** | Échoue si des lignes sont retournées | Détection d'anomalies |
+
+---
+
+## Règles recommandées pour GA4
+
+### 1. Règles de complétude (Completeness)
+
+#### NonNullExpectation sur les colonnes essentielles
+
+Ces colonnes ne doivent jamais être nulles dans les données GA4 :
+
+```yaml
+rules:
+  - column: event_date
+    rule_type: nonNullExpectation
+    dimension: COMPLETENESS
+    threshold: 1.0
+    name: "event_date_not_null"
+    description: "La date de l'événement doit toujours être présente"
+
+  - column: event_timestamp
+    rule_type: nonNullExpectation
+    dimension: COMPLETENESS
+    threshold: 1.0
+    name: "event_timestamp_not_null"
+    description: "Le timestamp de l'événement doit toujours être présent"
+
+  - column: event_name
+    rule_type: nonNullExpectation
+    dimension: COMPLETENESS
+    threshold: 1.0
+    name: "event_name_not_null"
+    description: "Le nom de l'événement doit toujours être présent"
+
+  - column: user_pseudo_id
+    rule_type: nonNullExpectation
+    dimension: COMPLETENESS
+    threshold: 1.0
+    name: "user_pseudo_id_not_null"
+    description: "L'identifiant utilisateur doit toujours être présent"
+
+  - column: stream_id
+    rule_type: nonNullExpectation
+    dimension: COMPLETENESS
+    threshold: 1.0
+    name: "stream_id_not_null"
+    description: "L'ID du flux de données doit toujours être présent"
+
+  - column: platform
+    rule_type: nonNullExpectation
+    dimension: COMPLETENESS
+    threshold: 1.0
+    name: "platform_not_null"
+    description: "La plateforme doit toujours être présente"
+```
+
+### 2. Règles de volume (Volume)
+
+#### Contrôle du nombre de lignes
+
+```yaml
+rules:
+  - rule_type: tableConditionExpectation
+    dimension: VOLUME
+    name: "row_count_in_range"
+    description: "Vérifier que le volume de données est dans la plage attendue"
+    sqlExpression: "SELECT COUNT(*) BETWEEN 20000 AND 30000 FROM ${data()}"
+```
+
+### 3. Règles de validité (Validity)
+
+#### SetExpectation pour les valeurs énumérées
+
+```yaml
+rules:
+  - column: platform
+    rule_type: setExpectation
+    dimension: VALIDITY
+    threshold: 1.0
+    name: "platform_valid_values"
+    description: "La plateforme doit être WEB, IOS ou ANDROID"
+    values:
+      - "WEB"
+      - "IOS"
+      - "ANDROID"
+
+  - column: device.category
+    rule_type: setExpectation
+    dimension: VALIDITY
+    threshold: 0.95
+    name: "device_category_valid"
+    description: "La catégorie d'appareil doit être valide"
+    values:
+      - "mobile"
+      - "desktop"
+      - "tablet"
+```
+
+#### RangeExpectation pour les valeurs numériques
+
+```yaml
+rules:
+  - column: event_timestamp
+    rule_type: rangeExpectation
+    dimension: VALIDITY
+    threshold: 1.0
+    name: "event_timestamp_positive"
+    description: "Le timestamp doit être positif"
+    minValue: "0"
+    strictMinEnabled: true
+
+  - column: ecommerce.purchase_revenue
+    rule_type: rangeExpectation
+    dimension: VALIDITY
+    threshold: 0.99
+    name: "revenue_non_negative"
+    description: "Les revenus ne peuvent pas être négatifs"
+    minValue: "0"
+    ignoreNull: true
+```
+
+#### RegexExpectation pour les formats
+
+```yaml
+rules:
+  - column: event_date
+    rule_type: regexExpectation
+    dimension: VALIDITY
+    threshold: 1.0
+    name: "event_date_format"
+    description: "La date doit être au format YYYYMMDD"
+    regex: "^[0-9]{8}$"
+
+  - column: user_pseudo_id
+    rule_type: regexExpectation
+    dimension: VALIDITY
+    threshold: 0.99
+    name: "user_id_format"
+    description: "L'ID utilisateur doit respecter le format GA4"
+    regex: "^[0-9]{10}\\.[0-9]{10}$"
+```
+
+### 4. Règles de fraîcheur (Freshness)
+
+#### Vérification de la récence des données
+
+```yaml
+rules:
+  - rule_type: tableConditionExpectation
+    dimension: FRESHNESS
+    name: "data_freshness_check"
+    description: "Les données ne doivent pas dater de plus de 24 heures"
+    sqlExpression: |
+      SELECT MAX(TIMESTAMP_MICROS(event_timestamp)) >= 
+      TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR)
+      FROM ${data()}
+```
+
+### 5. Règles de cohérence (Consistency)
+
+#### Cohérence des données e-commerce
+
+```yaml
+rules:
+  - rule_type: rowConditionExpectation
+    dimension: CONSISTENCY
+    threshold: 0.95
+    name: "ecommerce_consistency"
+    description: "Si purchase_revenue existe, transaction_id doit aussi exister"
+    sqlExpression: |
+      ecommerce.purchase_revenue IS NULL OR 
+      ecommerce.transaction_id IS NOT NULL
+```
+
+### 6. Règles personnalisées SQL
+
+#### Vérification des utilisateurs uniques
+
+```yaml
+rules:
+  - rule_type: tableConditionExpectation
+    dimension: VOLUME
+    name: "minimum_unique_users"
+    description: "Le nombre d'utilisateurs uniques doit dépasser un seuil minimum"
+    sqlExpression: |
+      SELECT COUNT(DISTINCT user_pseudo_id) >= 1000 FROM ${data()}
+```
+
+#### Détection d'anomalies dans les revenus
+
+```yaml
+rules:
+  - rule_type: sqlAssertion
+    dimension: VALIDITY
+    name: "no_extreme_revenue_outliers"
+    description: "Détecter les revenus anormalement élevés"
+    sqlStatement: |
+      SELECT * FROM ${data()}
+      WHERE ecommerce.purchase_revenue > 10000
+```
+
+#### Vérification de la distribution des événements
+
+```yaml
+rules:
+  - rule_type: tableConditionExpectation
+    dimension: CONSISTENCY
+    name: "event_distribution_check"
+    description: "Les événements page_view doivent représenter au moins 30% du total"
+    sqlExpression: |
+      SELECT (
+        COUNTIF(event_name = 'page_view') * 100.0 / COUNT(*)
+      ) >= 30
+      FROM ${data()}
+```
+
+---
+
+## Dimensions de qualité
+
+Chaque règle doit être associée à une dimension. Voici les dimensions disponibles dans Dataplex :
+
+| Dimension | Description | Usage recommandé |
+|-----------|-------------|------------------|
+| **FRESHNESS** | Fraîcheur des données | Vérifications de timestamp, délais de chargement |
+| **VOLUME** | Volume de données présent | Comptage de lignes, utilisateurs uniques |
+| **COMPLETENESS** | Complétude des données | Vérifications de valeurs NULL |
+| **VALIDITY** | Conformité aux standards | Formats, plages de valeurs, regex |
+| **CONSISTENCY** | Cohérence des données | Relations entre colonnes, logique métier |
+| **ACCURACY** | Précision des données | Validation contre sources de référence |
+| **UNIQUENESS** | Unicité des valeurs | Détection de doublons |
+
+Vous pouvez aussi créer des dimensions personnalisées en majuscules (max 30 caractères).
+
+---
+
+## Exemples de configuration
+
+### Configuration complète pour une table GA4
+
+```yaml
+# Configuration Dataplex Data Quality pour analytics_271196011.events_*
+
+metadata_registry_defaults:
+  dataplex:
+    projects: YOUR_PROJECT_ID
+    locations: YOUR_REGION
+    lakes: YOUR_LAKE_ID
+    zones: YOUR_ZONE_ID
+
+row_filters:
+  NONE:
+    filter_sql_expr: "True"
+  
+  RECENT_DATA:
+    filter_sql_expr: |
+      event_date >= FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY))
+
+rule_dimensions:
+  - FRESHNESS
+  - VOLUME
+  - COMPLETENESS
+  - VALIDITY
+  - CONSISTENCY
+  - ACCURACY
+
+rules:
+  # Complétude
+  EVENT_DATE_NOT_NULL:
+    rule_type: NOT_NULL
+    dimension: COMPLETENESS
+  
+  EVENT_NAME_NOT_NULL:
+    rule_type: NOT_NULL
+    dimension: COMPLETENESS
+  
+  USER_PSEUDO_ID_NOT_NULL:
+    rule_type: NOT_NULL
+    dimension: COMPLETENESS
+  
+  # Validité
+  PLATFORM_VALID:
+    rule_type: CUSTOM_SQL_EXPR
+    dimension: VALIDITY
+    params:
+      custom_sql_expr: "$column IN ('WEB', 'IOS', 'ANDROID')"
+  
+  EVENT_DATE_FORMAT:
+    rule_type: REGEX
+    dimension: VALIDITY
+    params:
+      pattern: "^[0-9]{8}$"
+  
+  TIMESTAMP_POSITIVE:
+    rule_type: CUSTOM_SQL_EXPR
+    dimension: VALIDITY
+    params:
+      custom_sql_expr: "$column > 0"
+  
+  # Volume
+  ROW_COUNT_CHECK:
+    rule_type: CUSTOM_SQL_STATEMENT
+    dimension: VOLUME
+    params:
+      custom_sql_statement: |
+        SELECT COUNT(*) as row_count
+        FROM data
+        HAVING COUNT(*) BETWEEN 10000 AND 50000
+
+rule_bindings:
+  GA4_EVENTS_QUALITY_CHECK:
+    entity_uri: dataplex://projects/YOUR_PROJECT/locations/YOUR_REGION/lakes/YOUR_LAKE/zones/YOUR_ZONE/entities/events_*
+    column_id: event_date
+    row_filter_id: RECENT_DATA
+    rule_ids:
+      - EVENT_DATE_NOT_NULL
+      - EVENT_DATE_FORMAT
+      - ROW_COUNT_CHECK
+  
+  GA4_EVENT_NAME_CHECK:
+    entity_uri: dataplex://projects/YOUR_PROJECT/locations/YOUR_REGION/lakes/YOUR_LAKE/zones/YOUR_ZONE/entities/events_*
+    column_id: event_name
+    row_filter_id: NONE
+    rule_ids:
+      - EVENT_NAME_NOT_NULL
+  
+  GA4_USER_CHECK:
+    entity_uri: dataplex://projects/YOUR_PROJECT/locations/YOUR_REGION/lakes/YOUR_LAKE/zones/YOUR_ZONE/entities/events_*
+    column_id: user_pseudo_id
+    row_filter_id: NONE
+    rule_ids:
+      - USER_PSEUDO_ID_NOT_NULL
+  
+  GA4_PLATFORM_CHECK:
+    entity_uri: dataplex://projects/YOUR_PROJECT/locations/YOUR_REGION/lakes/YOUR_LAKE/zones/YOUR_ZONE/entities/events_*
+    column_id: platform
+    row_filter_id: NONE
+    rule_ids:
+      - PLATFORM_VALID
+  
+  GA4_TIMESTAMP_CHECK:
+    entity_uri: dataplex://projects/YOUR_PROJECT/locations/YOUR_REGION/lakes/YOUR_LAKE/zones/YOUR_ZONE/entities/events_*
+    column_id: event_timestamp
+    row_filter_id: NONE
+    rule_ids:
+      - TIMESTAMP_POSITIVE
+```
+
+### Configuration Auto Data Quality (Interface Dataplex)
+
+Pour créer ces règles via l'interface Dataplex :
+
+1. **Accéder à Dataplex** → Govern → Data Quality
+2. **Créer un scan** → Sélectionner votre table `analytics_271196011.events_*`
+3. **Scope** : Choisir "Incremental" avec `event_date` comme colonne de partition
+4. **Ajouter des règles** :
+   - Utiliser les recommandations basées sur un Profile Scan (si disponible)
+   - Ajouter des règles intégrées (Built-in rules)
+   - Créer des règles SQL personnalisées
+
+### Planification recommandée
+
+```yaml
+schedule:
+  # Scan quotidien à 2h du matin
+  cron: "0 2 * * *"
+  
+  # Ou scan après chaque chargement de données
+  trigger: "on_data_load"
+```
+
+---
+
+## Bonnes pratiques
+
+### 1. Commencer simple
+- Démarrez avec les règles de complétude sur les colonnes essentielles
+- Ajoutez progressivement des règles de validité et de cohérence
+
+### 2. Définir des seuils appropriés
+- **100% (1.0)** : Pour les données critiques (event_date, user_pseudo_id)
+- **95-99% (0.95-0.99)** : Pour les données importantes mais tolérantes
+- **90% (0.90)** : Pour les données avec qualité variable attendue
+
+### 3. Utiliser le sampling pour réduire les coûts
+```yaml
+sampling_percent: 10  # Scanne seulement 10% des données
+```
+
+### 4. Filtrer sur les données récentes
+```yaml
+row_filter:
+  filter_sql_expr: |
+    event_date >= FORMAT_DATE('%Y%m%d', DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY))
+```
+
+### 5. Publier les résultats dans BigQuery
+- Exporter les résultats vers une table BigQuery pour analyse
+- Créer des dashboards Looker pour le monitoring
+- Configurer des alertes Cloud Logging
+
+### 6. Tester les règles avant production
+- Exécuter les règles en mode "on-demand" d'abord
+- Vérifier que les seuils sont appropriés
+- Ajuster selon les résultats
+
+---
+
+## Ressources
+
+- [Documentation Dataplex Auto Data Quality](https://cloud.google.com/dataplex/docs/auto-data-quality-overview)
+- [Référence des types de règles](https://cloud.google.com/dataplex/docs/reference/rest/v1/DataQualityRule)
+- [Schéma d'export GA4 BigQuery](https://support.google.com/analytics/answer/7029846)
+- [Guide de démarrage Dataplex](https://cloud.google.com/dataplex/docs/use-auto-data-quality)
+
+---
+
+## Support
+
+Pour toute question ou problème concernant ces règles :
+1. Vérifiez la documentation officielle Google Cloud Dataplex
+2. Consultez les logs d'exécution dans Cloud Logging
+3. Analysez les résultats des scans dans BigQuery
+
+
 ## 🤝 Contributing
 
 Contributions are welcome! Please:
@@ -525,7 +987,7 @@ MIT License - see [LICENSE](LICENSE) file for details
 **Avisia Data Engineering Team**
 
 For support:
-- 📧 Email: support@avisia.com
+- 📧 Email: support-data@avisia.com
 - 🐛 Issues: [GitHub Issues](https://github.com/avisia-tracking-gov-agent/issues)
 
 ---
